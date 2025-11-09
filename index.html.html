@@ -1,0 +1,208 @@
+
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>ZEC Live Dashboard — Price, Whales, Flows (Interactive)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Plotly CDN -->
+  <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+  <style>
+    body { font-family: Inter, Arial, sans-serif; margin: 14px; background:#0f1720; color:#e6eef8; }
+    h1,h2 { margin: 6px 0; color:#ffd36b; }
+    .row { display:flex; gap:14px; flex-wrap:wrap; }
+    .card { background: #0b1220; border: 1px solid #1f2a38; padding:12px; border-radius:8px; box-shadow: 0 6px 18px rgba(0,0,0,0.6); }
+    .wide { flex:1 1 720px; min-width:320px; }
+    .narrow { flex: 0 0 320px; min-width:260px; }
+    .small { font-size:13px; color:#9fb0c8; }
+    #status { font-size:14px; margin-bottom:8px; }
+    table { border-collapse:collapse; width:100%; }
+    th,td { padding:8px 6px; text-align:left; border-bottom:1px solid #15232f; font-size:13px; color:#cfe7ff;}
+    th { color:#88c0ff; font-weight:600; position:sticky; top:0; background: rgba(11,18,28,0.6); }
+    .tag { font-size:12px; padding:3px 8px; border-radius:12px; background:#183246; color:#9fe1b8; display:inline-block; }
+    a { color:#8fd4ff; }
+    .footer { margin-top:12px; font-size:12px; color:#9fb0c8; }
+    .muted { color:#6f8ca3; font-size:13px; }
+  </style>
+</head>
+<body>
+  <h1>ZEC Live Dashboard (interactive)</h1>
+  <div id="status" class="muted">Загрузка данных...</div>
+
+  <div class="row">
+    <div class="card wide">
+      <h2>Price & Market (CoinGecko)</h2>
+      <div id="priceBox" class="small">—</div>
+      <div id="priceChart" style="height:420px;"></div>
+    </div>
+
+    <div class="card narrow">
+      <h2>Key metrics</h2>
+      <div id="metrics" class="small">—</div>
+      <h3 style="margin-top:12px">FOMO / FUD monitor</h3>
+      <div id="fomoFud" class="small">—</div>
+      <h3 style="margin-top:12px">Quick actions</h3>
+      <div><button id="refreshBtn">Обновить сейчас</button></div>
+    </div>
+  </div>
+
+  <div class="row" style="margin-top:12px;">
+    <div class="card wide">
+      <h2>Whale movements (recent large transactions on-chain)</h2>
+      <div class="small">Источник: Blockchair public API (запрос к блокчейн-данным). Если API недоступен — будет пусто.</div>
+      <table id="whaleTable" style="margin-top:8px;">
+        <thead><tr><th>Дата/время (UTC)</th><th>Tx Hash</th><th>Value (ZEC)</th><th>Outputs</th></tr></thead>
+        <tbody id="whaleBody"><tr><td colspan="4" class="muted">Загрузка...</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card narrow">
+      <h2>On-chain volume & trades</h2>
+      <div id="onchain" class="small">—</div>
+      <h3 style="margin-top:12px">Notes</h3>
+      <div class="small">
+        - "Whale" определяется в таблице как транзакция с суммарным выходом ≥ <span id="whaleThreshold">1000</span> ZEC (порог можно изменить в коде).<br>
+        - Некоторые API имеют лимиты; дашборд пытается вернуть лучшие общедоступные показатели.<br>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer">Создано: интерактивный HTML — использует CoinGecko (open API) и Blockchair. Проверяйте ограничения API и CORS; некоторые браузеры/сетапы блокируют кросс-доменные запросы.</div>
+
+<script>
+const COINGECKO_ID = 'zcash';
+const BLOCKCHAIR_TXS = 'https://api.blockchair.com/zcash/transactions'; // public endpoint
+const whaleZecThreshold = 1000; // ZEC, change as needed
+
+document.getElementById('whaleThreshold').innerText = whaleZecThreshold;
+
+async function fetchCoinGeckoMarket(days=30) {
+  const url = `https://api.coingecko.com/api/v3/coins/${COINGECKO_ID}/market_chart?vs_currency=usd&days=${days}&interval=hourly`;
+  const resp = await fetch(url);
+  if(!resp.ok) throw new Error('CoinGecko market_chart failed: ' + resp.status);
+  return resp.json();
+}
+
+async function fetchCoinGeckoTicker() {
+  const url = `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${COINGECKO_ID}&order=market_cap_desc&per_page=1&page=1&sparkline=false`;
+  const resp = await fetch(url);
+  if(!resp.ok) throw new Error('CoinGecko markets failed: ' + resp.status);
+  const arr = await resp.json();
+  return arr[0];
+}
+
+function msToUTCDate(ms) {
+  const d = new Date(ms);
+  return d.toISOString().replace('T', ' ').replace('Z',' UTC');
+}
+
+function renderPriceChart(mkt) {
+  const timestamps = mkt.prices.map(p => new Date(p[0]));
+  const prices = mkt.prices.map(p => p[1]);
+  const volumes = mkt.total_volumes.map(v => v[1]);
+
+  const priceTrace = { x: timestamps, y: prices, type: 'scatter', mode:'lines', name:'Price (USD)', yaxis:'y1' };
+  const volTrace = { x: timestamps, y: volumes, type: 'bar', name:'Volume (USD)', yaxis:'y2', opacity:0.4 };
+
+  const layout = {
+    paper_bgcolor: '#0b1220',
+    plot_bgcolor: '#071019',
+    font: { color: '#cfe7ff' },
+    yaxis:{ title: 'Price (USD)', side:'left', showgrid:true },
+    yaxis2:{ title:'Volume (USD)', overlaying:'y', side:'right', showgrid:false },
+    margin: { t:30 }
+  };
+
+  Plotly.newPlot('priceChart', [priceTrace, volTrace], layout, {responsive:true});
+}
+
+function detectFomoFud(volumeSeries) {
+  const hours = volumeSeries.length;
+  const last24 = volumeSeries.slice(Math.max(0, hours-24)).reduce((a,b)=>a+b,0);
+  const last7days = volumeSeries.slice(Math.max(0, hours-24*7));
+  const dailySums = [];
+  for(let i=0;i<last7days.length;i+=24) {
+    const block = last7days.slice(i,i+24);
+    if(block.length===24) dailySums.push(block.reduce((a,b)=>a+b,0));
+  }
+  const avg7 = dailySums.length?dailySums.reduce((a,b)=>a+b,0)/dailySums.length:0;
+  let signal = 'Neutral';
+  if(avg7>0 && last24 > avg7*1.6) signal = 'Possible FOMO (volume spike)';
+  else if(avg7>0 && last24 < avg7*0.5) signal = 'Possible FUD (volume collapse)';
+  return { last24, avg7, signal };
+}
+
+async function fetchWhaleTxs() {
+  const url = BLOCKCHAIR_TXS + '?limit=50&fields=transaction_hash,output_total,time';
+  const resp = await fetch(url);
+  if(!resp.ok) throw new Error('Blockchair API failed: ' + resp.status);
+  const j = await resp.json();
+  const txs = j.data || [];
+  const mapped = txs.map(t => ({
+    hash: t.transaction_hash,
+    time: t.time,
+    output_total: t.output_total / 1e8
+  })).filter(t => t.output_total >= whaleZecThreshold)
+    .sort((a,b)=>b.output_total - a.output_total);
+  return mapped;
+}
+
+async function loadAll() {
+  try {
+    document.getElementById('status').innerText = 'Загружаю цену и рыночные данные...';
+    const [mkt, ticker] = await Promise.all([fetchCoinGeckoMarket(30), fetchCoinGeckoTicker()]);
+    renderPriceChart(mkt);
+    const priceBox = document.getElementById('priceBox');
+    priceBox.innerHTML = `<strong>${ticker.name} (${ticker.symbol.toUpperCase()})</strong><br>
+      Цена: $${Number(ticker.current_price).toLocaleString()}<br>
+      24ч: ${ticker.price_change_percentage_24h?.toFixed(2) ?? 'N/A'}% · Рыночная кап.: $${Number(ticker.market_cap).toLocaleString()} · Объём 24ч: $${Number(ticker.total_volume).toLocaleString()}`;
+
+    const volumesHourly = mkt.total_volumes.map(v=>v[1]);
+    const f = detectFomoFud(volumesHourly);
+    document.getElementById('fomoFud').innerText = `${f.signal}\nПоследние 24ч объём: $${Math.round(f.last24).toLocaleString()} · 7д средний: $${Math.round(f.avg7).toLocaleString()}`;
+    document.getElementById('metrics').innerHTML = `
+      <div><span class="tag">Price</span> $${Number(ticker.current_price).toLocaleString()}</div>
+      <div><span class="tag">Market cap</span> $${Number(ticker.market_cap).toLocaleString()}</div>
+      <div><span class="tag">Circulating</span> ${Number(ticker.circulating_supply).toLocaleString()} ZEC</div>
+      <div><span class="tag">Max supply</span> ${ticker.max_supply?Number(ticker.max_supply).toLocaleString():'—'}</div>
+    `;
+
+    document.getElementById('status').innerText = 'Загружаю данные по крупным транзакциям (whales)...';
+    let whales;
+    try {
+      whales = await fetchWhaleTxs();
+    } catch(e) {
+      console.warn('Whale fetch failed', e);
+      document.getElementById('whaleBody').innerHTML = `<tr><td colspan="4" class="muted">Не удалось получить данные от Blockchair: ${e.message}. Возможно CORS или лимит API.</td></tr>`;
+      whales = [];
+    }
+    if(whales.length) {
+      const body = whales.slice(0,30).map(w => `<tr>
+        <td>${w.time.replace('T',' ').replace('Z',' UTC')}</td>
+        <td><a href="https://blockchair.com/zcash/transaction/${w.hash}" target="_blank" rel="noopener">${w.hash.slice(0,10)}…</a></td>
+        <td>${Number(w.output_total).toLocaleString(undefined,{maximumFractionDigits:4})} ZEC</td>
+        <td>${Math.round(w.output_total / 1000)}k ZEC</td>
+      </tr>`).join('');
+      document.getElementById('whaleBody').innerHTML = body;
+    } else if(!document.getElementById('whaleBody').innerText.includes('Не удалось')) {
+      document.getElementById('whaleBody').innerHTML = `<tr><td colspan="4" class="muted">Нет крупных транзакций ≥ ${whaleZecThreshold} ZEC за недавний период (по данным Blockchair) или API не вернул такие транзакции.</td></tr>`;
+    }
+
+    document.getElementById('onchain').innerHTML = `
+      <div><strong>24ч торговый объём (USD):</strong> $${Number(ticker.total_volume).toLocaleString()}</div>
+      <div class="small muted">Примечание: для детальных on-chain метрик используйте платные API (Glassnode, Nansen, Santiment) или Dune/Flipside dashboards.</div>
+    `;
+
+    document.getElementById('status').innerText = 'Данные обновлены. Графики — живые (обновляйте вручную кнопкой или перезагрузите страницу).';
+  } catch(e) {
+    console.error(e);
+    document.getElementById('status').innerText = 'Ошибка при загрузке: ' + (e.message || e);
+  }
+}
+
+document.getElementById('refreshBtn').addEventListener('click', loadAll);
+
+loadAll();
+</script>
+</body>
+</html>
